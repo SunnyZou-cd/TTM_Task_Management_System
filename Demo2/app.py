@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from calendar_view import CalendarView
 from dialogs import Editor
-from planner import DAYS, WEEKDAYS, build_plan, clock, minutes_between, parse_hours, stamp, timestamp
+from planner import DAYS, WEEKDAYS, build_plan, clock, in_hours, minutes_between, parse_hours, stamp, timestamp
 from storage import validate
 from style import BLUE, GREEN, INK, INSPECTOR, LINE, MUTED, PAPER, SIDEBAR, WARNING, setup
 from tasks import (PRIORITIES, STATUSES, TEMPLATES, add_project, change_task,
@@ -25,6 +25,7 @@ EMPTY = {
     "all": "Add a task or start with a project template.",
     "done": "Tasks you mark as done show here.",
 }
+PLANNER_HINT = "Drag over open hours to schedule a task. Select an existing block for details."
 
 
 class TaskManager:
@@ -122,7 +123,8 @@ class TaskManager:
         self.inspector.grid(row=0, column=2, sticky="ns")
         self.inspector.pack_propagate(False)
         self.build_list()
-        self.calendar = CalendarView(self.main, self.fonts, self.select_block)
+        self.calendar = CalendarView(self.main, self.fonts, self.select_block,
+                                     self.create_in_planner, self.slot_error, self.planner_hint)
 
         self.status = self.label(self.content, "", "small", MUTED, padx=25, pady=6)
         tk.Frame(self.content, bg=LINE, height=1).pack(fill="x")
@@ -170,6 +172,7 @@ class TaskManager:
         return "break"
 
     def switch(self, view):
+        self.calendar.cancel_drag()
         self.view = view
         self.selected = None
         self.selected_block = None
@@ -201,7 +204,7 @@ class TaskManager:
                                jump=not self.planner_shown)
             self.planner_shown = True
             self.show_plan_detail()
-            self.status.configure(text="Light blue shows available hours. Select any block for details.")
+            self.planner_hint()
         else:
             self.planner_shown = False
             self.calendar.pack_forget()
@@ -358,9 +361,16 @@ class TaskManager:
 
         form.finish(submit, "Create project")
 
-    def edit_task(self, task=None):
+    def edit_task(self, task=None, slot=None):
         form = Editor(self.root, "Edit task" if task else "New task", self.fonts)
-        record = task or make_task("", self.view[8:] if self.view.startswith("project:") else "")
+        project_id = self.view[8:] if self.view.startswith("project:") else ""
+        if slot:
+            start, end = slot
+            record = make_task("", due=start.date().isoformat(), minutes=minutes_between(start, end))
+            form.hint(f"{start:%a, %b %d}  ·  {start:%H:%M}–{end:%H:%M}  ·  "
+                      f'{record["minutes"]} min. This time will be locked.')
+        else:
+            record = task or make_task("", project_id)
         title, _ = form.field("Title", record["title"])
         projects = self.data["projects"]
         project_keys = [""] + [project["id"] for project in projects]
@@ -368,10 +378,14 @@ class TaskManager:
                                 [item["name"] for item in projects])
         project.current(project_keys.index(record["project"]))
         due, _ = form.field("Due date", record["due"])
-        estimate, _ = form.field("Estimated minutes", str(record["minutes"]) if record["minutes"] else "")
+        estimate, duration = form.field("Estimated minutes", str(record["minutes"]) if record["minutes"] else "")
         priority, _ = form.field("Priority", record["priority"], PRIORITIES)
-        status, _ = form.field("Status", record["status"], STATUSES)
-        form.hint("Due date uses YYYY-MM-DD. Leave the estimate blank for a task you want to track without scheduling.")
+        if slot:
+            duration.state(["readonly"])
+            form.hint("Due date uses YYYY-MM-DD.")
+        else:
+            status, _ = form.field("Status", record["status"], STATUSES)
+            form.hint("Due date uses YYYY-MM-DD. Leave the estimate blank for a task you want to track without scheduling.")
         notes = form.notes(record["notes"])
 
         def submit():
@@ -379,18 +393,26 @@ class TaskManager:
                 minutes = int(estimate.get().strip()) if estimate.get().strip() else 0
             except ValueError as exc:
                 raise ValueError("Estimated minutes must be a whole number.") from exc
-            updated = {**record, "title": title.get().strip(), "project": project_keys[project.current()],
+            project_index = project.current()
+            if project_index < 0:
+                raise ValueError("Choose a project or Personal (no project).")
+            updated = {**record, "title": title.get().strip(), "project": project_keys[project_index],
                        "due": due.get().strip(), "minutes": minutes, "priority": priority.get(),
-                       "status": status.get(), "notes": notes.get("1.0", "end-1c")}
+                       "status": record["status"] if slot else status.get(),
+                       "notes": notes.get("1.0", "end-1c")}
             data = deepcopy(self.data)
             change_task(data, updated)
+            if slot:
+                self.save_scheduled_task(data, updated, start, end)
+                return
             self.commit(data)
             if self.view == "planner" or (task is None and self.view in ("today", "upcoming", "done")):
                 self.switch("all")
             self.selected = updated["id"]
             self.refresh()
 
-        form.finish(submit, "Save task" if task else "Add task")
+        action = "Schedule task" if slot else ("Save task" if task else "Add task")
+        form.finish(submit, action)
 
     def task_action(self, data):
         try:
@@ -469,6 +491,41 @@ class TaskManager:
         self.plan = build_plan(self.data, self.now())
         self.calendar.show(self.today(), self.data, self.plan, self.selected_block, jump)
         self.show_plan_detail()
+        self.planner_hint()
+
+    def planner_hint(self, text=""):
+        self.status.configure(text=text or PLANNER_HINT)
+
+    def slot_error(self, start, end):
+        if start < self.now():
+            return "Choose a time that has not started."
+        if not in_hours(self.data["availability"], start, end):
+            return "Drag within your available hours."
+        blocks = self.plan["blocks"] if self.plan else self.data["locks"]
+        for block in self.data["busy"] + blocks:
+            if start < timestamp(block["end"]) and timestamp(block["start"]) < end:
+                return "Choose an open time that does not overlap another block."
+        return ""
+
+    def create_in_planner(self, start, end):
+        self.edit_task(slot=(start, end))
+
+    def save_scheduled_task(self, data, task, start, end):
+        error = self.slot_error(start, end)
+        if error:
+            raise ValueError(error)
+        due = parse_due(task["due"])
+        if due is not None and due < start.date():
+            raise ValueError("The due date must be on or after the scheduled day.")
+        data["locks"].append({"task": task["id"], "start": stamp(start), "end": stamp(end)})
+        had_plan = self.plan is not None
+        self.commit(data)
+        self.selected_block = (False, stamp(start), task["id"])
+        if had_plan:
+            self.generate(jump=False)
+        else:
+            self.refresh()
+        self.planner_hint(f"Task scheduled and locked from {start:%H:%M} to {end:%H:%M}.")
 
     def select_block(self, busy, item):
         self.selected_block = (busy, item["start"], item.get("id", item.get("task")))

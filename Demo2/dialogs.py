@@ -22,11 +22,13 @@ class Editor(tk.Toplevel):
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 13))
         self.row = 1
         self.first = None
+        self.variables = []
 
     def field(self, label, value="", choices=None):
         tk.Label(self.body, text=label, font=self.fonts["body"], bg=PAPER, fg=INK).grid(
             row=self.row, column=0, sticky="w", padx=(0, 16), pady=4)
         var = tk.StringVar(self, value=value)
+        self.variables.append(var)
         if choices is None:
             control = ttk.Entry(self.body, textvariable=var, width=33)
         else:

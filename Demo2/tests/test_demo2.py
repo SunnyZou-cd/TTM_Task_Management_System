@@ -1,7 +1,7 @@
 """Regression checks for independent storage and the live rehearsal."""
 
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 import tempfile
 import tkinter as tk
@@ -117,6 +117,89 @@ class TkFlowTests(unittest.TestCase):
 
     def editor(self):
         return children(self.root, Editor)[0]
+
+    def calendar_position(self, day_index, hour, minute):
+        calendar = self.app.calendar
+        column = (calendar.canvas.winfo_width() - calendar.GUTTER) / 7
+        return {
+            "x": round(calendar.GUTTER + (day_index + 0.5) * column),
+            "y": round(calendar.y(hour * 60 + minute) - calendar.canvas.canvasy(0)),
+        }
+
+    def drag(self, day_index, first, last):
+        canvas = self.app.calendar.canvas
+        start = self.calendar_position(day_index, *first)
+        end = self.calendar_position(day_index, *last)
+        canvas.event_generate("<Button-1>", **start)
+        canvas.event_generate("<B1-Motion>", **end)
+        self.root.update()
+        self.assertTrue(canvas.find_withtag("drag-preview"))
+        canvas.event_generate("<ButtonRelease-1>", **end)
+        self.root.update()
+        self.assertFalse(canvas.find_withtag("drag-preview"))
+
+    def test_drag_creates_a_persistent_locked_task(self):
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as location:
+            path = Path(location) / "drag.sqlite3"
+            self.app.store = Store(path)
+            button(self.root, "Planner").invoke()
+            self.root.update()
+            self.app.calendar.canvas.yview_moveto(15 / 24)
+            count = len(self.app.data["tasks"])
+
+            self.drag(1, (16, 44), (16, 2))
+            button(self.editor(), "Cancel").invoke()
+            self.assertEqual(len(self.app.data["tasks"]), count)
+            self.assertFalse(path.exists())
+
+            self.drag(1, (16, 44), (16, 2))
+            form = self.editor()
+            entries = [entry for entry in children(form, ttk.Entry) if not isinstance(entry, ttk.Combobox)]
+            entries[0].insert(0, "Write presentation notes")
+            self.assertEqual(entries[1].get(), "2026-12-07")
+            self.assertEqual(entries[2].get(), "45")
+            self.assertEqual(children(form, ttk.Combobox)[0].get(), "Personal (no project)")
+            button(form, "Schedule task").invoke()
+            self.assertEqual(self.app.view, "planner")
+            self.assertEqual(len(self.app.data["tasks"]), count + 1)
+            task = self.app.data["tasks"][-1]
+            self.assertEqual(task["project"], "")
+            start = datetime.combine(NOW.date() + timedelta(days=1), time(16))
+            lock = {"task": task["id"], "start": stamp(start),
+                    "end": stamp(start + timedelta(minutes=45))}
+            saved = Store(path).load()
+            self.assertEqual(saved["tasks"][-1], task)
+            self.assertEqual(saved["locks"], [lock])
+            button(self.root, "Generate plan").invoke()
+            self.assertIn({**lock, "locked": True}, self.app.plan["blocks"])
+            previous_scheduled = self.app.plan["scheduled"]
+            self.drag(2, (17, 0), (17, 30))
+            form = self.editor()
+            children(form, ttk.Entry)[0].insert(0, "Practice the demo")
+            children(form, ttk.Combobox)[0].current(2)
+            button(form, "Schedule task").invoke()
+            self.assertEqual(self.app.plan["scheduled"], previous_scheduled + 30)
+            self.assertEqual(self.app.data["tasks"][-1]["project"], self.app.data["projects"][1]["id"])
+            self.assertIn({**lock, "locked": True}, self.app.plan["blocks"])
+
+    def test_drag_rejects_conflicts_and_existing_blocks_still_open(self):
+        button(self.root, "Planner").invoke()
+        self.root.update()
+        calendar = self.app.calendar.canvas
+        calendar.yview_moveto(15 / 24)
+        self.drag(1, (16, 45), (17, 15))
+        self.assertIn("overlap", self.app.status.cget("text"))
+        self.assertFalse(children(self.root, Editor))
+        self.drag(1, (15, 45), (16, 15))
+        self.assertIn("available hours", self.app.status.cget("text"))
+        self.assertFalse(children(self.root, Editor))
+        point = self.calendar_position(1, 17, 15)
+        calendar.event_generate("<Button-1>", **point)
+        calendar.event_generate("<ButtonRelease-1>", **point)
+        self.root.update()
+        self.assertTrue(self.app.selected_block[0])
+        self.assertIsNotNone(button(self.root, "Edit busy time"))
 
     def test_create_project_from_work_template_and_update_task(self):
         button(self.root, "New project").invoke()

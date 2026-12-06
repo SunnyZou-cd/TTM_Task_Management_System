@@ -13,6 +13,7 @@ You should see the **All tasks** view and two sample projects, **Data Structures
 1. **New project** creates a course study, work project, or blank project. Each template's tasks and due dates are editable.
 2. **Today** shows due and overdue tasks. **Upcoming** shows open tasks due in the next seven days. Select a row to view details, edit it, or mark it done. Use **New task** for an independent personal task or assign it to a project.
 3. Under **Planner**, set your weekly **Availability** and record **Busy time**. Generate a seven-day plan for open tasks with an estimate. Select a calendar item to edit a busy event or to lock a future planned block. Unlock an affected block before editing its deadline, estimate, or availability in a conflicting way.
+4. To create a task at a specific time, drag vertically over an open period in the planner. The selection snaps to 15-minute steps. Enter a title and choose **Schedule task**. The new task appears in your list and its calendar block remains locked when you regenerate the plan.
 
 ## Live presentation
 

@@ -5,18 +5,23 @@ import tkinter as tk
 from tkinter import ttk
 
 from planner import DAYS, clock, timestamp
-from style import BLUE, BLUE_WASH, INK, INSPECTOR, LINE, MUTED, PAPER
+from style import BLUE, BLUE_WASH, INK, INSPECTOR, LINE, MUTED, PAPER, WARNING
 
 
 class CalendarView(tk.Frame):
     HOUR_HEIGHT = 69
     GUTTER = 57
+    SNAP_MINUTES = 15
 
-    def __init__(self, parent, fonts, select):
+    def __init__(self, parent, fonts, select, create, check_slot, hint):
         super().__init__(parent, bg=PAPER)
         self.fonts = fonts
         self.select = select
+        self.create = create
+        self.check_slot = check_slot
+        self.hint = hint
         self.day = None
+        self.drag = None
         self.header = tk.Canvas(self, bg=PAPER, height=47, highlightthickness=0)
         self.header.grid(row=0, column=0, sticky="ew")
         self.canvas = tk.Canvas(self, bg=PAPER, highlightthickness=0)
@@ -30,6 +35,10 @@ class CalendarView(tk.Frame):
         self.canvas.bind("<MouseWheel>", self.wheel)
         self.canvas.bind("<Button-4>", lambda event: self.canvas.yview_scroll(-3, "units"))
         self.canvas.bind("<Button-5>", lambda event: self.canvas.yview_scroll(3, "units"))
+        self.canvas.bind("<Button-1>", self.press)
+        self.canvas.bind("<B1-Motion>", self.preview)
+        self.canvas.bind("<ButtonRelease-1>", self.release)
+        self.canvas.bind("<Escape>", lambda event: self.cancel_drag())
 
     def wheel(self, event):
         self.canvas.yview_scroll(-1 * int(event.delta / 120) * 3, "units")
@@ -50,6 +59,7 @@ class CalendarView(tk.Frame):
             return
         self.header.delete("all")
         self.canvas.delete("all")
+        self.items = {}
         width = self.canvas.winfo_width()
         if width <= self.GUTTER:
             return
@@ -94,6 +104,71 @@ class CalendarView(tk.Frame):
     def y(self, minute):
         return minute * self.HOUR_HEIGHT / 60
 
+    def snap_y(self, y):
+        step = self.SNAP_MINUTES
+        minute = self.canvas.canvasy(y) * 60 / self.HOUR_HEIGHT
+        return max(0, min(1440, step * round(minute / step)))
+
+    def press(self, event):
+        self.cancel_drag()
+        width = self.canvas.winfo_width()
+        if self.day is None or not self.GUTTER <= event.x < width:
+            return
+        x, y = event.x, self.canvas.canvasy(event.y)
+        for shape in reversed(self.canvas.find_overlapping(x, y, x, y)):
+            for tag in self.canvas.gettags(shape):
+                if tag in self.items:
+                    self.select(*self.items[tag])
+                    return
+        index = int((x - self.GUTTER) * DAYS / (width - self.GUTTER))
+        self.drag = (index, self.snap_y(event.y), event.y)
+        self.canvas.focus_set()
+
+    def selection(self, y):
+        index, anchor, press_y = self.drag
+        low, high = sorted((anchor, self.snap_y(y)))
+        if abs(y - press_y) < 5 or low == high:
+            return None
+        midnight = datetime.combine(self.day + timedelta(days=index), time())
+        return index, low, high, midnight + timedelta(minutes=low), midnight + timedelta(minutes=high)
+
+    def preview(self, event):
+        if self.drag is None:
+            return
+        self.canvas.delete("drag-preview")
+        slot = self.selection(event.y)
+        if slot is None:
+            self.hint("")
+            return
+        index, low, high, start, end = slot
+        error = self.check_slot(start, end)
+        column = (self.canvas.winfo_width() - self.GUTTER) / DAYS
+        left = self.GUTTER + column * index
+        self.canvas.create_rectangle(left + 2, self.y(low), left + column - 2, self.y(high),
+                                     fill="#FAE5DB" if error else BLUE_WASH,
+                                     outline=WARNING if error else BLUE, width=2, tags="drag-preview")
+        self.hint(error or f"{start:%a} {clock(low)}–{clock(high)}. Release to add a task.")
+
+    def cancel_drag(self):
+        if self.drag is not None:
+            self.drag = None
+            self.canvas.delete("drag-preview")
+            self.hint("")
+
+    def release(self, event):
+        if self.drag is None:
+            return
+        slot = self.selection(event.y)
+        self.cancel_drag()
+        if slot is None:
+            return
+        _, _, _, start, end = slot
+        error = self.check_slot(start, end)
+        if error:
+            self.hint(error)
+        else:
+            self.create(start, end)
+
     def draw_block(self, item, title, kind, fill, column):
         start = timestamp(item["start"])
         end = timestamp(item["end"])
@@ -120,7 +195,7 @@ class CalendarView(tk.Frame):
             if bottom - top >= 39:
                 self.canvas.create_text(left + 5, top + 22, text=kind, anchor="nw", fill=MUTED,
                                         font=self.fonts["small"], tags=group)
-        self.canvas.tag_bind(group, "<Button-1>", lambda event: self.select(kind == "Busy", item))
+        self.items[group] = (kind == "Busy", item)
 
     @staticmethod
     def fit(text, width, font):
