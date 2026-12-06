@@ -2,6 +2,11 @@
 
 Pinboard 是 Windows 任务管理与桌面便笺应用。0.3 为预览版，尚非正式稳定发行。
 
+## Python 课程演示
+
+- [Demo 1 学业排程与录制稿](Demo1/README.md)
+- [Demo 2 个人任务管理与现场讲稿](Demo2/README.md) · [演示路线图](Demo2/Roadmap.pptx)
+
 ## 安装与开始
 
 1. 运行 `release/Pinboard-0.3.0-Setup.exe`，按安装向导完成安装后启动 Pinboard。安装会写入所选程序目录并创建快捷方式；Windows 可能提示未知发布者。**成功标志：主窗口打开并显示任务列表。**首次启动会在应用数据目录写入数据前保存 `database.pre-0.3.json`；请保留该备份。
